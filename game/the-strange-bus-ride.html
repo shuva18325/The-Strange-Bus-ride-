@@ -1,0 +1,752 @@
+<title>The Strange Bus Ride</title>
+<style>
+  :root{
+    --night:#0a0c12; --fog:#2a2440; --bone:#cfc8bd; --bone-dim:#8a857b;
+    --salmon:#e29a9a; --red:#c0342b; --amber:#d9a441; --panel:#101420;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#000;color:var(--bone);
+    font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,"Courier New",monospace;
+    overflow:hidden;-webkit-font-smoothing:none;}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000;}
+  #stage{position:relative;width:min(100vw,177.78vh);aspect-ratio:16/9;background:#000;
+    box-shadow:0 0 80px rgba(0,0,0,.9);}
+  canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;
+    image-rendering:crisp-edges;display:block;}
+  #hint{position:absolute;left:0;right:0;bottom:.4rem;text-align:center;font-size:clamp(9px,1.5vh,13px);
+    color:var(--bone-dim);letter-spacing:.06em;pointer-events:none;text-shadow:0 1px 2px #000;}
+  a{color:var(--amber)}
+  @media (prefers-reduced-motion: reduce){*{animation:none!important}}
+</style>
+
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c" width="480" height="270"></canvas>
+    <div id="hint">arrow keys / WASD drive &nbsp;·&nbsp; click the screen once for sound</div>
+  </div>
+</div>
+
+<script>
+"use strict";
+(function(){
+/* ============================================================================
+   THE STRANGE BUS RIDE — playable vertical slice of the design blueprint.
+   Pure canvas + WebAudio, no external assets. Compressed 8-hour shift (~9 min).
+   ========================================================================== */
+const cv = document.getElementById('c');
+const g  = cv.getContext('2d');
+const W = 480, H = 270;
+g.imageSmoothingEnabled = false;
+
+/* ---------- palette ---------- */
+const COL = {
+  skyTop:'#0a0c12', skyBot:'#1a1630', fog:'#2a2440', road:'#14161d', roadEdge:'#2b2f3c',
+  dash:'#c8a24a', bone:'#cfc8bd', boneDim:'#8a857b', salmon:'#e29a9a', red:'#c0342b',
+  amber:'#d9a441', panel:'#0d1119', panelHi:'#1b2130', tree:'#070910', dawn:'#e7c9a8'
+};
+
+/* ---------- input ---------- */
+const keys = {}, pressed = {};
+const CODE = { up:['ArrowUp','KeyW'], down:['ArrowDown','KeyS'], left:['ArrowLeft','KeyA'],
+  right:['ArrowRight','KeyD'] };
+function isDown(a){ return a.some(k=>keys[k]); }
+addEventListener('keydown',e=>{
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  if(!keys[e.code]) pressed[e.code]=true;
+  keys[e.code]=true; audioKick();
+},{passive:false});
+addEventListener('keyup',e=>{ keys[e.code]=false; });
+addEventListener('click',audioKick);
+addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
+
+/* ---------- audio (synth, optional) ---------- */
+let AC=null, engineOsc=null, engineGain=null, rumbleGain=null, ready=false;
+function audioKick(){
+  if(ready) { if(AC && AC.state==='suspended') AC.resume(); return; }
+  try{
+    AC = new (window.AudioContext||window.webkitAudioContext)();
+    engineOsc = AC.createOscillator(); engineOsc.type='sawtooth'; engineOsc.frequency.value=42;
+    engineGain = AC.createGain(); engineGain.gain.value=0.0;
+    const lp = AC.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=220;
+    engineOsc.connect(lp); lp.connect(engineGain); engineGain.connect(AC.destination);
+    engineOsc.start();
+    rumbleGain = AC.createGain(); rumbleGain.gain.value=0;
+    const ro = AC.createOscillator(); ro.type='sawtooth'; ro.frequency.value=30;
+    ro.connect(rumbleGain); rumbleGain.connect(AC.destination); ro.start();
+    ready=true;
+  }catch(e){ ready=false; }
+}
+function beep(freq,dur,type,vol){
+  if(!ready) return;
+  try{
+    const o=AC.createOscillator(), a=AC.createGain();
+    o.type=type||'square'; o.frequency.value=freq;
+    a.gain.value=0.0001; o.connect(a); a.connect(AC.destination);
+    const t=AC.currentTime;
+    a.gain.linearRampToValueAtTime(vol||0.15,t+0.01);
+    a.gain.exponentialRampToValueAtTime(0.0001,t+(dur||0.1));
+    o.start(t); o.stop(t+(dur||0.1)+0.02);
+  }catch(e){}
+}
+const SFX={
+  thunk:()=>beep(120,0.09,'square',0.2),
+  board:()=>beep(520,0.06,'triangle',0.12),
+  horn:()=>{beep(180,0.35,'sawtooth',0.28);beep(150,0.35,'sawtooth',0.2);},
+  ring:()=>{beep(900,0.12,'sine',0.16);setTimeout(()=>beep(900,0.12,'sine',0.16),150);},
+  bad:()=>beep(70,0.6,'sawtooth',0.3),
+  good:()=>{beep(660,0.1,'triangle',0.15);setTimeout(()=>beep(880,0.14,'triangle',0.15),90);},
+  reveal:()=>{beep(60,0.5,'sawtooth',0.35);beep(300,0.3,'square',0.2);},
+  page:()=>beep(300,0.05,'square',0.08)
+};
+
+/* ============================================================================
+   GAME STATE
+   ========================================================================== */
+const ROUTE = [
+  {name:'OLD MAIN STREET', kind:'stop'},
+  {name:'CHURCH ROAD',     kind:'stop'},
+  {name:'THE CROSSING',    kind:'cross'},
+  {name:'RED ROOSTER FUEL',kind:'station'},
+  {name:'PINEWOOD ROW',    kind:'rake'},
+  {name:'ASHFIELD GREEN',  kind:'stop'},
+  {name:'THE FLATS',       kind:'stop'},
+  {name:'LAST LIGHT SVCS', kind:'station'},
+  {name:'QUARRY LOOP',     kind:'stop'},
+];
+const NAMES=['ROItH','MAE','GENE','VERA','OTIS','HAL','JUNE','CLEM','IDA','SAL','WENDELL','NORA',
+  'DALE','PEARL','ROY','ETHEL','LEN','MABLE','FRANK','OLA'];
+const SEG = 2400;              // world units between stops
+const SHIFT_MIN = 480;         // 22:00 -> 06:00 (game minutes)
+const CLOCK_RATE = 1.0;        // game-minutes per real second  => ~8 min + stops
+
+let S;                          // whole game state object
+function newGame(){
+  S = {
+    scene:'title', t:0, dist:0, speed:0, lane:0, curve:0,
+    stopIdx:0, nextStopDist:SEG, atStop:false, doorsOpen:false, serviced:false,
+    stopName:'', lastKind:'', segRake:false,
+    fuel:100, contam:0, delivered:0, lost:0,
+    reals:0, mimics:[], onboard:[],       // onboard = real passengers {name,dest}
+    boarders:[], candIdx:-1,              // boarding queue
+    ringActive:false, ringT:0, nextRing:38, answers:0, callerWhisper:0,
+    rakeThreat:0, rakeHorned:false, rakeEye:0, scratches:0,
+    flash:0, shakeT:0, msg:'', msgT:0, note:'', end:'', endWhy:'',
+    dawn:false, weather:'clear', wSeed:Math.random()*1000, blinkT:0,
+    hornCool:0
+  };
+}
+function toast(m,dur){ S.msg=m; S.msgT=dur||2.4; }
+
+/* clock helpers */
+function clockStr(){
+  const total = 22*60 + S.t;            // minutes from 00:00
+  const hh = Math.floor(total/60)%24, mm = Math.floor(total%60);
+  return String(hh).padStart(2,'0')+':'+String(mm).padStart(2,'0');
+}
+
+/* ---------- passenger / mimic generation ---------- */
+function futureStop(){ return ROUTE[(S.stopIdx + 1 + (Math.random()*4|0))%ROUTE.length].name; }
+function passedStop(){ return ROUTE[(S.stopIdx + ROUTE.length -1)%ROUTE.length].name; }
+function makeCandidate(){
+  const tp = 0.16 + (S.t/SHIFT_MIN)*0.16 + S.contam*0.0016;   // mimic probability
+  const mimic = Math.random() < Math.min(0.5, tp);
+  const name = NAMES[Math.random()*NAMES.length|0];
+  const dest = futureStop();
+  let behav, ticket, hard;
+  if(mimic){
+    const tells = [
+      {b:'does not blink. just stares.',           t:'ticket to '+dest, h:false},
+      {b:'blinks... but never both eyes.',         t:'ticket to '+passedStop()+' (passed)', h:false},
+      {b:'mouths your announcement, one beat late', t:'ticket to '+dest, h:false},
+      {b:'smiles a little too wide',                t:'ticket to '+dest, h:true},   // subtle
+      {b:'says "yes" before you finish asking',     t:'no ticket', h:false},
+    ];
+    const pick = tells[Math.random()*tells.length|0];
+    behav=pick.b; ticket=pick.t; hard=pick.h;
+  } else {
+    behav = ['blinks, nods hello','yawns, checks watch','blinks, holds ticket up','tired, blinks slowly']
+              [Math.random()*4|0];
+    ticket = 'ticket to '+dest;
+  }
+  return {name,dest,mimic,behav,ticket,hard};
+}
+
+/* ============================================================================
+   UPDATE
+   ========================================================================== */
+function update(dt){
+  if(S.scene==='title'){ if(pressed['Enter']||pressed['Space']) S.scene='play'; return; }
+  if(S.scene==='notes'){ if(pressed['KeyL']||pressed['Escape']||pressed['Enter']) S.scene='play'; return; }
+  if(S.scene==='end'){ if(pressed['KeyR']){ newGame(); S.scene='play'; } return; }
+
+  // ---- open notes ----
+  if(pressed['KeyL']){ S.scene='notes'; SFX.page(); return; }
+
+  // ---- clock / dawn ----
+  S.t += CLOCK_RATE*dt;
+  if(S.t>=SHIFT_MIN-20 && !S.dawn){ S.dawn=true; toast('DAWN. Return to the depot.',5); }
+  // weather blocks
+  const h = S.t;
+  S.weather = h<75?'clear' : h<135?'fog' : h<270?'rain' : h<330?'storm' : h<430?'clear':'dawn';
+
+  // ---- driving ----
+  const throttle=isDown(CODE.up), brake=isDown(CODE.down);
+  const accel = throttle?150:(brake?-260:-40);
+  S.speed += accel*dt;
+  S.speed = Math.max(0, Math.min(220, S.speed));
+  // steering (lane, mostly feel; off-road caps speed)
+  if(isDown(CODE.left))  S.lane -= 1.6*dt;
+  if(isDown(CODE.right)) S.lane += 1.6*dt;
+  S.lane += (0 - S.lane)*0.6*dt;                    // gentle self-center
+  S.lane = Math.max(-1.4,Math.min(1.4,S.lane));
+  const offroad = Math.abs(S.lane)>1.05;
+  if(offroad){ S.speed=Math.min(S.speed,90); S.shakeT=0.05; }
+  S.curve = Math.sin(S.dist*0.0006 + S.wSeed)*1.1;
+  S.dist += S.speed*dt;
+
+  // ---- fuel ----
+  S.fuel -= (0.18 + S.speed*0.0035)*dt;
+  if(S.fuel<=0){
+    S.fuel=0;
+    if(!S.atStop){ endRun('STRANDED','fuel ran dry in the dark — you should have refuelled (never let it hit zero out here)'); return; }
+  }
+
+  // ---- engine audio ----
+  if(ready){
+    engineGain.gain.value = 0.02 + S.speed/220*0.05;
+    engineOsc.frequency.value = 40 + S.speed*0.9;
+    rumbleGain.gain.value = S.rakeThreat*0.05;
+  }
+
+  // ---- stop crossing / servicing ----
+  const d = S.nextStopDist - S.dist;               // distance to next stop centre
+  const cur = S.dawn ? {name:'DEPOT GATE',kind:'depot'} : ROUTE[S.stopIdx%ROUTE.length];
+  // enter service window
+  const inZone = Math.abs(d) < 260;
+  const canService = inZone && S.speed < 24;
+  if(inZone && !S.atStop){ S.atStop=true; S.serviced=false; S.stopName=cur.name; onArrive(cur); }
+  if(!inZone && S.atStop && d < -260){ leaveStop(cur); }
+
+  // servicing actions
+  if(S.atStop){
+    if(canService && !S.doorsOpen && !S.serviced && pressed['KeyE'] && S.candIdx<0){ openDoors(cur); }
+    else if(S.doorsOpen){
+      handleBoarding(cur);
+    }
+  } else { S.doorsOpen=false; S.candIdx=-1; S.boarders=[]; }
+
+  // ---- mimics riding: swap timer ----
+  for(let i=S.mimics.length-1;i>=0;i--){
+    const m=S.mimics[i]; m.ride+=dt; S.contam += 0.35*dt;
+    if(m.ride>20){
+      if(S.reals>0){ S.reals--; S.lost++; loseSoul('a passenger was replaced'); }
+      S.mimics.splice(i,1); S.contam=Math.min(100,S.contam+8);
+      S.flash=0.5; S.shakeT=0.4; SFX.reveal();
+    }
+  }
+  S.contam = Math.max(0, Math.min(100, S.contam));
+  if(S.contam>=100){ endRun('ROUTE CLOSED','the bus reached full contamination — the Inspector took the wheel'); return; }
+  if(S.lost>=5){ endRun('ROUTE CLOSED','five souls lost — the route no longer needs a driver'); return; }
+
+  // ---- the phone (Caller) ----
+  if(!S.ringActive){
+    S.nextRing -= dt;
+    if(S.nextRing<=0 && S.t>25){ S.ringActive=true; S.ringT=12; }
+  } else {
+    S.ringT -= dt;
+    if(Math.random()<dt*1.1) SFX.ring();
+    if(pressed['KeyP']){ answerPhone(); }
+    if(S.ringT<=0){ S.ringActive=false; S.nextRing = 45 + Math.random()*45; }
+  }
+  if(S.callerWhisper>0) S.callerWhisper-=dt;
+
+  // ---- the Rake (Pinewood segment, night) ----
+  updateRake(dt);
+
+  // ---- horn ----
+  if(S.hornCool>0) S.hornCool-=dt;
+  if(pressed['Space'] && S.hornCool<=0){
+    S.hornCool=0.5; SFX.horn();
+    if(S.segRake && S.rakeThreat>0.1){ S.rakeThreat=0; S.rakeHorned=true; toast('You lean on the horn. It flinches back.',1.6); }
+  }
+
+  // ---- timers ----
+  if(S.flash>0) S.flash-=dt;
+  if(S.shakeT>0) S.shakeT-=dt;
+  if(S.msgT>0) S.msgT-=dt;
+  S.blinkT += dt;
+
+  // ---- win ----
+  if(S.dawn && S.lastKind==='depot' && S.atStop && S.speed<20){
+    endRun('CLEAN HANDOVER','');
+  }
+}
+
+function onArrive(cur){
+  S.lastKind = cur.kind;
+  S.segRake = (cur.kind==='rake');
+  if(cur.kind==='rake'){ S.rakeThreat=0.02; S.rakeHorned=false; }
+  if(cur.kind==='cross'){ toast('THE CROSSING — never cross while the gates are down.',3); }
+  if(cur.kind==='depot' && S.dawn){ toast('Depot ahead. Ease in and stop.',3); }
+  else toast('Approaching '+cur.name+'  ·  [E] doors when stopped',2.6);
+}
+function leaveStop(cur){
+  // skipped-stop consequence
+  if(!S.serviced && cur.kind!=='depot' && cur.kind!=='cross'){
+    if(cur.kind==='station'){ S.contam=Math.min(100,S.contam+14); toast('Skipped the station — no inspection.',2.2); }
+    else { S.contam=Math.min(100,S.contam+6); }
+  }
+  S.atStop=false; S.doorsOpen=false; S.candIdx=-1; S.boarders=[];
+  S.stopIdx = (S.stopIdx+1);
+  S.nextStopDist += SEG;
+}
+function openDoors(cur){
+  S.doorsOpen=true; SFX.thunk();
+  // deboard: passengers whose dest == this stop
+  let dropped=0;
+  for(let i=S.onboard.length-1;i>=0;i--){
+    if(S.onboard[i].dest===cur.name){ S.onboard.splice(i,1); S.reals--; S.delivered++; dropped++; }
+  }
+  if(dropped>0){ SFX.good(); toast('Dropped off '+dropped+'.',1.8); }
+  // station: inspector + refuel
+  if(cur.kind==='station'){
+    const removed=S.mimics.length;
+    S.mimics=[]; S.fuel=100;
+    if(removed>0){ S.contam=Math.max(0,S.contam-12); SFX.good();
+      toast('INSPECTOR extracted '+removed+'. Tank full.',3); }
+    else { S.contam=Math.max(0,S.contam-5); toast('INSPECTOR: clean. Tank full.',2.4); }
+  }
+  // build boarding queue (not at depot)
+  S.boarders=[];
+  if(cur.kind!=='depot' && cur.kind!=='cross'){
+    const n = S.dawn?0 : (Math.random()<0.25?0 : 1 + (Math.random()<0.4?1:0));
+    for(let i=0;i<n;i++) S.boarders.push(makeCandidate());
+  }
+  S.candIdx = S.boarders.length? 0 : -1;
+  S.serviced=true;
+}
+function handleBoarding(cur){
+  if(S.candIdx<0){                     // nothing left to judge -> close & go
+    if(pressed['KeyE']){ S.doorsOpen=false; SFX.thunk(); }
+    return;
+  }
+  const c = S.boarders[S.candIdx];
+  if(pressed['KeyY']){                  // wave aboard
+    if(c.mimic){ S.mimics.push({name:c.name,ride:0}); S.contam=Math.min(100,S.contam+3); SFX.bad(); toast('...something wrong got on.',1.6); }
+    else { S.onboard.push({name:c.name,dest:c.dest}); S.reals++; SFX.board(); }
+    nextCand();
+  } else if(pressed['KeyN']){           // wave on / refuse
+    if(c.mimic){ SFX.good(); toast('Doors stay shut. It steps back into the dark.',1.8); }
+    else { /* refused a real: no soul gained, mild */ SFX.thunk(); }
+    nextCand();
+  }
+}
+function nextCand(){
+  S.candIdx++;
+  if(S.candIdx>=S.boarders.length){ S.candIdx=-1; toast('[E] close doors',1.6); }
+}
+function answerPhone(){
+  S.answers++; S.ringActive=false; S.nextRing=45+Math.random()*40;
+  S.contam=Math.min(100,S.contam+12); S.callerWhisper=3.2; S.flash=0.4; SFX.bad();
+  const w=['"...twenty-one. i know your route."','"...they can\'t all get home."','"...pick up again."'];
+  S.note=w[Math.min(S.answers-1,2)];
+  if(S.answers>=3){ endRun('THE LONG ROUTE','you answered the phone a third time — the road stopped having stops'); }
+  else toast('You should not have answered. ('+S.answers+'/3)',3);
+}
+
+function updateRake(dt){
+  if(!S.segRake || S.dawn){ S.rakeThreat=Math.max(0,S.rakeThreat-dt); if(S.rakeThreat<0.02)S.rakeEye=0; return; }
+  S.rakeEye = 1;
+  const slow = S.speed<70, stopped=S.speed<8;
+  if(stopped){
+    S.rakeThreat += 0.55*dt;
+    if(S.rakeThreat>0.9){ endRun('TAKEN BY THE RAKE','you stopped in its territory — you left the Covenant'); return; }
+  } else if(slow){
+    S.rakeThreat += 0.22*dt;
+  } else {
+    S.rakeThreat -= 0.5*dt;
+  }
+  S.rakeThreat=Math.max(0,Math.min(1,S.rakeThreat));
+  if(S.rakeThreat>=1 && !S.rakeHorned){
+    // one scratch (survivable), then relax; horn or speed to end it
+    S.scratches++; S.contam=Math.min(100,S.contam+6); S.flash=0.5; S.shakeT=0.5; SFX.reveal();
+    S.rakeThreat=0.55; toast('It rakes the flank. Speed up — or use the HORN.',2.4);
+  }
+}
+
+function loseSoul(reason){ S.flash=0.4; S.shakeT=0.3; SFX.bad(); toast('A soul is lost. '+reason,2.6); }
+function endRun(kind,why){
+  S.scene='end'; S.end=kind; S.endWhy=why;
+  if(kind==='CLEAN HANDOVER') SFX.good(); else SFX.bad();
+  if(ready){ engineGain.gain.value=0; rumbleGain.gain.value=0; }
+}
+
+/* ============================================================================
+   RENDER
+   ========================================================================== */
+function px(x){ return Math.round(x); }
+function skyTint(){
+  if(S.dawn||S.weather==='dawn') return [COL.dawn,'#b98e6a'];
+  if(S.weather==='storm') return ['#0a0a10','#241a30'];
+  if(S.weather==='fog') return ['#12121c','#2a2440'];
+  return [COL.skyTop,COL.skyBot];
+}
+function render(){
+  const shake = S.shakeT>0 ? (Math.random()*4-2) : 0;
+  g.save();
+  g.translate(shake, S.shakeT>0?(Math.random()*3-1.5):0);
+
+  // sky
+  const [a,b]=skyTint();
+  const sky=g.createLinearGradient(0,0,0,H*0.55);
+  sky.addColorStop(0,a); sky.addColorStop(1,b);
+  g.fillStyle=sky; g.fillRect(-4,-4,W+8,H*0.55+4);
+  // stars / dawn glow
+  if(!S.dawn && S.weather!=='storm'){
+    g.fillStyle='rgba(207,200,189,.5)';
+    for(let i=0;i<40;i++){ const sx=(i*97+13)%W, sy=(i*53+7)%(H*0.4|0);
+      if((i*7+((S.dist*0.01)|0))%13<9) g.fillRect(sx,sy,1,1); }
+  }
+  const hy = H*0.45;
+
+  // ---- road (scanline pseudo-3D) ----
+  for(let y=px(hy); y<H; y++){
+    const s=(y-hy)/(H-hy);                        // 0 at horizon .. 1 near
+    const half = 8 + s*s*230;                     // road half-width
+    const cx = W/2 + S.curve*(1-s)*120 - S.lane*half*0.9;
+    const shade = 0.5+0.5*s;
+    g.fillStyle = shadeHex(COL.road, shade);
+    g.fillRect(px(cx-half),y,px(half*2),1);
+    // edges
+    g.fillStyle = shadeHex(COL.roadEdge, shade);
+    g.fillRect(px(cx-half),y,3,1); g.fillRect(px(cx+half-3),y,3,1);
+    // centre dashes (scroll with distance)
+    const zz = 1/(s+0.06);
+    const phase = (zz*18 + S.dist*0.05);
+    if((phase%6)<3){ g.fillStyle=shadeHex(COL.dash,shade); g.fillRect(px(cx-2),y,4,1); }
+    // grass dither
+    g.fillStyle = shadeHex('#0c1410',shade*0.8);
+    g.fillRect(-4,y,px(cx-half)+4,1); g.fillRect(px(cx+half),y,W-px(cx+half)+4,1);
+  }
+
+  // ---- roadside trees (parallax posts) ----
+  drawTrees(hy);
+
+  // ---- approaching stop pool ----
+  drawStop(hy);
+
+  // ---- weather overlay ----
+  drawWeather();
+
+  // ---- the Rake ----
+  if(S.rakeEye>0.01 && S.segRake && !S.dawn) drawRake(hy);
+
+  g.restore();
+
+  // ---- cabin overlay (fixed, no shake) ----
+  drawCabin();
+  drawMirror();
+  drawDash();
+  drawPrompts();
+
+  // ---- flash ----
+  if(S.flash>0){ g.fillStyle='rgba(226,154,154,'+(S.flash*0.5)+')'; g.fillRect(0,0,W,H); }
+
+  // ---- overlays ----
+  if(S.scene==='title') drawTitle();
+  else if(S.scene==='notes') drawNotes();
+  else if(S.scene==='end') drawEnd();
+}
+function shadeHex(hex,m){
+  const n=parseInt(hex.slice(1),16); m=Math.max(0,Math.min(1.2,m));
+  const r=Math.min(255,((n>>16)&255)*m)|0, gg=Math.min(255,((n>>8)&255)*m)|0, bl=Math.min(255,(n&255)*m)|0;
+  return 'rgb('+r+','+gg+','+bl+')';
+}
+function drawTrees(hy){
+  const spacing=300;
+  for(let i=0;i<14;i++){
+    const dz = (i*spacing) - (S.dist%spacing);
+    const dd = dz + 40;
+    if(dd<=1) continue;
+    const s = 1/(1+dd*0.006);
+    if(s<0.02||s>1) continue;
+    const y = hy + (H-hy)*s;
+    const half = 8 + s*s*230;
+    const cx = W/2 + S.curve*(1-s)*120 - S.lane*half*0.9;
+    const th = 60*s+4, tw=Math.max(2,10*s);
+    g.fillStyle=COL.tree;
+    g.fillRect(px(cx-half-tw*1.5), px(y-th), px(tw), px(th));
+    g.fillRect(px(cx+half+tw*0.5), px(y-th), px(tw), px(th));
+    // canopy
+    g.fillRect(px(cx-half-tw*2.2), px(y-th-tw), px(tw*2.4), px(tw*2));
+    g.fillRect(px(cx+half-tw*0.2), px(y-th-tw), px(tw*2.4), px(tw*2));
+  }
+}
+function drawStop(hy){
+  const d = S.nextStopDist - S.dist;
+  if(d<-260 || d>1600) return;
+  const dd=Math.max(20,d+40);
+  const s=1/(1+dd*0.006);
+  const y=hy+(H-hy)*s;
+  const half=8+s*s*230;
+  const cx=W/2 + S.curve*(1-s)*120 - S.lane*half*0.9;
+  const cur = S.dawn?{name:'DEPOT GATE',kind:'depot'}:ROUTE[S.stopIdx%ROUTE.length];
+  // lit pool (sodium amber glow) on the road
+  const glow=g.createRadialGradient(cx, y, 2, cx, y, 120*s+20);
+  const amb = (cur.kind==='station'||cur.kind==='depot')? 0.5 : 0.32;
+  glow.addColorStop(0,'rgba(217,164,65,'+amb+')');
+  glow.addColorStop(1,'rgba(217,164,65,0)');
+  g.fillStyle=glow; g.fillRect(px(cx-160*s-30),px(y-90*s-20),px(320*s+60),px(140*s+40));
+  // sign post
+  const sw=Math.max(2,6*s), sh=42*s+6;
+  g.fillStyle=COL.boneDim; g.fillRect(px(cx+half*0.7),px(y-sh),px(sw),px(sh));
+  g.fillStyle=COL.panelHi; g.fillRect(px(cx+half*0.7-8*s),px(y-sh),px(20*s+4),px(12*s+3));
+  // building for stations
+  if(cur.kind==='station'||cur.kind==='depot'){
+    const bw=90*s, bh=54*s;
+    g.fillStyle='#171b26'; g.fillRect(px(cx-half-bw),px(y-bh-6*s),px(bw),px(bh));
+    g.fillStyle=COL.amber; for(let wI=0;wI<3;wI++) g.fillRect(px(cx-half-bw+8*s+wI*22*s),px(y-bh),px(10*s),px(10*s));
+  }
+  // waiting boarders as silhouettes (only when close & not yet serviced)
+  if(d<520 && !S.serviced && cur.kind!=='depot' && cur.kind!=='cross'){
+    for(let i=0;i<2;i++){
+      const px0=cx-half*0.5+i*14*s, ph=26*s;
+      g.fillStyle='#05070c'; g.fillRect(px(px0),px(y-ph),px(Math.max(2,7*s)),px(ph));
+      g.fillRect(px(px0-1),px(y-ph-6*s),px(Math.max(3,8*s)),px(Math.max(3,7*s)));
+    }
+  }
+  // stop name floating
+  if(d<900){
+    g.globalAlpha=Math.min(1,(900-d)/500);
+    pixText(cur.name, W/2, 74, COL.amber, 'center', 8);
+    g.globalAlpha=1;
+  }
+}
+function drawWeather(){
+  if(S.weather==='fog'){
+    g.fillStyle='rgba(42,36,64,.34)'; g.fillRect(0,0,W,H);
+    g.fillStyle='rgba(42,36,64,.5)'; g.fillRect(0,H*0.42,W,H*0.2);
+  }
+  if(S.weather==='rain'||S.weather==='storm'){
+    g.strokeStyle='rgba(160,170,200,.35)'; g.lineWidth=1;
+    const n=S.weather==='storm'?70:40;
+    for(let i=0;i<n;i++){
+      const x=(i*71 + (S.dist*2)|0)%W, y=((i*53 + (Date.now()*0.5)|0)%H);
+      g.beginPath(); g.moveTo(x,y); g.lineTo(x-2,y+8); g.stroke();
+    }
+    if(S.weather==='storm' && Math.random()<0.012){ g.fillStyle='rgba(210,210,230,.25)'; g.fillRect(0,0,W,H); }
+  }
+}
+function drawRake(hy){
+  // eyeshine in the treeline; body faint, "found footage" jitter
+  const side = ((S.dist*0.01)|0)%2? -1:1;
+  const x = W/2 + side*(90 + Math.sin(S.dist*0.02)*20);
+  const y = hy+30 + (Math.random()*2-1);
+  const a = 0.5+S.rakeThreat*0.5;
+  // faint pale body
+  g.fillStyle='rgba(216,212,200,'+(0.10+S.rakeThreat*0.35)+')';
+  g.fillRect(px(x-6),px(y-2),12,26);
+  g.fillRect(px(x-9),px(y-14),18,14);           // head
+  // eyes
+  g.fillStyle='rgba(240,240,225,'+a+')';
+  g.fillRect(px(x-6),px(y-9),3,3); g.fillRect(px(x+3),px(y-9),3,3);
+  if(S.rakeThreat>0.5){ pixText('DON\'T STOP', W/2, 92, COL.bone,'center',7); }
+}
+
+/* ---- cabin, mirror, dashboard, prompts ---- */
+function drawCabin(){
+  // A-pillars & roof frame (dark), lower cab
+  g.fillStyle=COL.panel;
+  g.fillRect(0,0,26,H); g.fillRect(W-26,0,26,H);          // pillars
+  g.fillRect(0,0,W,16);                                    // roof
+  // subtle window smudge
+  g.fillStyle='rgba(20,24,34,.25)'; g.fillRect(26,16,W-52,10);
+}
+function drawMirror(){
+  // interior mirror top-centre: shows cabin seats + counts
+  const mw=120, mh=34, mx=W/2-mw/2, my=18;
+  g.fillStyle='#05070c'; g.fillRect(mx-2,my-2,mw+4,mh+4);
+  g.fillStyle=COL.panelHi; g.fillRect(mx,my,mw,mh);
+  // seat grid (2 columns x 4 rows abstract)
+  const total=S.reals+S.mimics.length;
+  let drawn=0;
+  for(let r=0;r<3;r++)for(let cIdx=0;cIdx<6;cIdx++){
+    const sx=mx+8+cIdx*18, sy=my+6+r*9;
+    g.fillStyle='#0a0e16'; g.fillRect(sx,sy,6,6);
+    if(drawn<S.reals){
+      // real: blinks
+      const blink = (Math.sin((S.blinkT*3)+(drawn*1.7))>0.94);
+      g.fillStyle=blink?'#0a0e16':COL.bone; g.fillRect(sx+1,sy+1,4,4);
+      drawn++;
+    } else if(drawn<total){
+      // mimic: salmon, never blinks
+      g.fillStyle=COL.salmon; g.fillRect(sx+1,sy+1,4,4);
+      g.fillStyle='#05070c'; g.fillRect(sx+2,sy+2,1,1); g.fillRect(sx+3,sy+2,1,1); // eyes
+      drawn++;
+    }
+    if(drawn>=total && r*6+cIdx>total+2) {}
+  }
+  pixText('MIRROR', mx+2, my-10, COL.boneDim,'left',6);
+}
+function gauge(x,y,label,val,max,col){
+  pixText(label, x, y-8, COL.boneDim,'left',6);
+  g.fillStyle='#05070c'; g.fillRect(x,y,46,6);
+  g.fillStyle=col; g.fillRect(x,y,Math.max(0,Math.min(1,val/max))*46,6);
+  g.strokeStyle=COL.panelHi; g.strokeRect(x+.5,y+.5,45,5);
+}
+function drawDash(){
+  const dy=H-40;
+  g.fillStyle=COL.panel; g.fillRect(0,dy,W,40);
+  g.fillStyle=COL.panelHi; g.fillRect(0,dy,W,2);
+  // clock
+  pixText(clockStr(), 34, dy+8, S.dawn?COL.dawn:COL.bone,'left',12);
+  pixText('ROUTE 7N', 34, dy+26, COL.boneDim,'left',6);
+  // brass PAX counter
+  g.fillStyle='#1c150a'; g.fillRect(140,dy+6,44,20);
+  g.strokeStyle=COL.amber; g.strokeRect(140.5,dy+6.5,43,19);
+  pixText(String(S.reals).padStart(2,'0'), 162, dy+10, COL.amber,'center',13);
+  pixText('PAX', 162, dy+27, COL.boneDim,'center',6);
+  // speed
+  pixText(String(Math.round(S.speed/2.2)).padStart(2,'0'), 214, dy+8, COL.bone,'left',12);
+  pixText('MPH', 214, dy+26, COL.boneDim,'left',6);
+  // gauges
+  gauge(262,dy+12,'FUEL',S.fuel,100, S.fuel<20?COL.red:COL.amber);
+  gauge(262,dy+28,'UNEASE',S.contam,100, S.contam>70?COL.red:COL.salmon);
+  // souls
+  pixText('DELIVERED '+S.delivered, 330, dy+10, COL.bone,'left',7);
+  pixText('LOST '+S.lost+'/5', 330, dy+26, S.lost>=3?COL.red:COL.boneDim,'left',7);
+  // warning lamps
+  if(S.fuel<20){ lamp(430,dy+10,COL.red,'LOW FUEL'); }
+  if(S.contam>70){ lamp(430,dy+24,COL.salmon,'CONTAM'); }
+}
+function lamp(x,y,col,txt){
+  const on=(Date.now()%800)<500;
+  g.fillStyle=on?col:'#05070c'; g.fillRect(x,y,5,5);
+  pixText(txt,x+8,y-1,on?col:COL.boneDim,'left',6);
+}
+function drawPrompts(){
+  // phone ring
+  if(S.ringActive){
+    const on=(Date.now()%500)<250;
+    g.fillStyle=on?'rgba(192,52,43,.9)':'rgba(192,52,43,.4)';
+    g.fillRect(W-150,44,140,26);
+    pixText('☎ THE PHONE IS RINGING', W-80,50, COL.bone,'center',7);
+    pixText('do NOT press P', W-80,60, COL.bone,'center',6);
+  }
+  if(S.callerWhisper>0){ pixText(S.note, W/2, 108, COL.salmon,'center',7); }
+  // rake threat bar
+  if(S.segRake && S.rakeThreat>0.05 && !S.dawn){
+    g.fillStyle='#05070c'; g.fillRect(W/2-40,100,80,5);
+    g.fillStyle=COL.salmon; g.fillRect(W/2-40,100,S.rakeThreat*80,5);
+    pixText('THE RAKE — keep speed up · [SPACE] horn', W/2, 88, COL.bone,'center',6);
+  }
+  // stop / boarding UI
+  if(S.atStop){
+    const cur=S.dawn?{name:'DEPOT GATE',kind:'depot'}:ROUTE[S.stopIdx%ROUTE.length];
+    if(S.speed>=24 && !S.doorsOpen){ pixText('brake to a stop in the light', W/2,H-58,COL.amber,'center',7); }
+    else if(!S.doorsOpen && cur.kind!=='cross'){ pixText('[E] open doors', W/2,H-58,COL.bone,'center',8); }
+    else if(S.doorsOpen && S.candIdx>=0){ drawBoardCard(S.boarders[S.candIdx]); }
+    else if(S.doorsOpen){ pixText('[E] close doors  ·  count heads vs PAX', W/2,H-58,COL.bone,'center',7); }
+  }
+  // message toast
+  if(S.msgT>0){ g.globalAlpha=Math.min(1,S.msgT); pixText(S.msg, W/2, H-70, COL.bone,'center',7); g.globalAlpha=1; }
+  // hint to read notes
+  pixText('[L] notes', 32, 30, COL.boneDim,'left',6);
+}
+function drawBoardCard(c){
+  const cw=210, ch=52, cx=W/2-cw/2, cy=H-96;
+  g.fillStyle='#05070c'; g.fillRect(cx-2,cy-2,cw+4,ch+4);
+  g.fillStyle=COL.panelHi; g.fillRect(cx,cy,cw,ch);
+  g.fillStyle=COL.amber; g.fillRect(cx,cy,cw,2);
+  pixText('AT THE DOOR', cx+8,cy+5, COL.amber,'left',7);
+  pixText(c.name+'  ·  '+c.ticket, cx+8,cy+17, COL.bone,'left',7);
+  pixText(c.behav, cx+8,cy+29, c.hard?COL.bone:COL.salmon, 'left',7);
+  pixText('[Y] wave aboard      [N] wave on', cx+8,cy+42, COL.boneDim,'left',7);
+}
+
+/* ---- pixel text (chunky monospace) ---- */
+function pixText(str,x,y,col,align,size){
+  g.fillStyle=col||COL.bone;
+  g.font=(size||8)+'px ui-monospace,Menlo,Consolas,monospace';
+  g.textAlign=align||'left'; g.textBaseline='top';
+  g.fillText(str,px(x),px(y));
+  g.textAlign='left';
+}
+
+/* ---- title / notes / end screens ---- */
+function panelBox(){ g.fillStyle='rgba(6,7,12,.9)'; g.fillRect(0,0,W,H); }
+function drawTitle(){
+  panelBox();
+  // vignette pink glow
+  const gl=g.createRadialGradient(W/2,90,10,W/2,90,160);
+  gl.addColorStop(0,'rgba(226,154,154,.18)'); gl.addColorStop(1,'rgba(226,154,154,0)');
+  g.fillStyle=gl; g.fillRect(0,0,W,180);
+  pixText('THE STRANGE', W/2, 40, COL.bone,'center',22);
+  pixText('BUS  RIDE', W/2, 66, COL.salmon,'center',22);
+  pixText('ROUTE 7N  ·  NIGHT SHIFT  ·  22:00 → 06:00', W/2, 98, COL.amber,'center',8);
+  const lines=[
+    'You are the night driver. Keep the route. Serve the stops.',
+    'Count heads against the brass PAX counter — it never lies.',
+    '',
+    'DRIVE  ↑↓ throttle/brake   ←→ steer',
+    '[E] doors   [Y]/[N] board or refuse   [SPACE] horn',
+    '[P] answer phone (never)   [L] read the notes',
+    '',
+    'Never stop in the dark. Never stare. Never answer it.',
+    'Survive to dawn, then park at the depot.'
+  ];
+  lines.forEach((l,i)=>pixText(l, W/2, 122+i*13, i>=3&&i<=5?COL.bone:COL.boneDim,'center',7));
+  const on=(Date.now()%900)<600;
+  if(on) pixText('[ ENTER ] begin the shift', W/2, H-24, COL.amber,'center',9);
+}
+function drawNotes(){
+  panelBox();
+  pixText('DRIVER NOTES  —  ink is true, pencil lies', W/2, 20, COL.amber,'center',8);
+  const notes=[
+    '2 seconds is a glance. 3 is a conversation.',
+    'The counter does not count some things. That is the point.',
+    'They cannot blink. Watch the eyes at the door.',
+    'Keep them sitting. It cannot take what someone watches.',
+    'Dispatch says your number twice, or it is not dispatch.',
+    'The horn works once. The second time it looks pleased.',
+    'Never stop in Pinewood. Never answer the red phone.',
+    'Fuel to zero in the dark is a door you cannot close.',
+    'The Inspector checks the passengers, never you. Let him work.',
+    'You will want to look back at the end. Do not.'
+  ];
+  notes.forEach((n,i)=>pixText('• '+n, 40, 44+i*18, COL.bone,'left',7));
+  const on=(Date.now()%900)<600;
+  if(on) pixText('[L] back to the road', W/2, H-22, COL.amber,'center',8);
+}
+function drawEnd(){
+  panelBox();
+  const win = S.end==='CLEAN HANDOVER';
+  pixText(win?'CLEAN HANDOVER':'RUN ENDED', W/2, 44, win?COL.amber:COL.red,'center',18);
+  pixText(S.end, W/2, 72, win?COL.bone:COL.salmon,'center',11);
+  if(S.endWhy) pixText(S.endWhy, W/2, 96, COL.boneDim,'center',7);
+  pixText('SOULS DELIVERED   '+S.delivered, W/2, 130, COL.bone,'center',9);
+  pixText('SOULS LOST        '+S.lost, W/2, 146, COL.bone,'center',9);
+  pixText('CONTAMINATION     '+Math.round(S.contam), W/2, 162, COL.bone,'center',9);
+  pixText('TIME REACHED      '+clockStr(), W/2, 178, COL.bone,'center',9);
+  if(win && S.lost===0 && S.answers===0) pixText('THE ROUTE THANKS YOU. — 7N', W/2, 200, COL.amber,'center',8);
+  else pixText('"Nobody real waits in the dark."', W/2, 200, COL.boneDim,'center',7);
+  const on=(Date.now()%900)<600;
+  if(on) pixText('[R] drive again', W/2, H-26, COL.amber,'center',9);
+}
+
+/* ============================================================================
+   MAIN LOOP
+   ========================================================================== */
+let last=performance.now();
+function frame(now){
+  let dt=(now-last)/1000; last=now;
+  if(dt>0.05) dt=0.05;                 // clamp big pauses
+  update(dt);
+  render();
+  for(const k in pressed) delete pressed[k];   // clear edge presses
+  requestAnimationFrame(frame);
+}
+newGame();
+requestAnimationFrame(frame);
+})();
+</script>

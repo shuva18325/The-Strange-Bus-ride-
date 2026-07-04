@@ -12,6 +12,28 @@ And never, ever answer the telephone.
 
 ---
 
+## ▶ Play it now
+
+**[Launch THE STRANGE BUS RIDE →](https://claude.ai/code/artifact/0625f0b5-c9c1-4ca2-98c8-ca0170a24d84)**
+
+A self-contained, playable build of the core loop — first-person pixel driving, stops with a
+board-or-refuse Mimic read, the brass-counter head-count audit, the Rake in Pinewood, fuel + the
+Inspector at stations, the phone you must not answer, and full win/loss. The real design is a
+literal 8-hour real-time shift; this build compresses it to a **~9-minute run** so the whole
+night — learning, dread, crisis, dawn — is playable in one sitting.
+
+- **Source:** [`game/the-strange-bus-ride.html`](game/the-strange-bus-ride.html) — one file, no
+  dependencies. Open it directly in any browser, or host it (e.g. GitHub Pages).
+- **Controls:** `↑↓` throttle/brake · `←→` steer · `E` doors · `Y`/`N` wave a boarder aboard or
+  on · `Space` horn · `P` answer the phone (don't) · `L` read the driver notes.
+- **Goal:** keep the route, protect the passengers, survive to 06:00, and park at the depot.
+  Watch the mirror against the PAX counter — if the heads outnumber the brass, something got on.
+
+> Scope note: this is a faithful vertical slice, not the entire blueprint below. The design docs
+> remain the complete production spec (12 entities, the full permission ledger, real-time shift).
+
+---
+
 ## Design documentation
 
 The complete game design blueprint lives in [`design/`](design/). Read in order:
