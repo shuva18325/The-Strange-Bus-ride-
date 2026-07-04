@@ -15,6 +15,11 @@
     image-rendering:crisp-edges;display:block;}
   #hint{position:absolute;left:0;right:0;bottom:.4rem;text-align:center;font-size:clamp(9px,1.5vh,13px);
     color:var(--bone-dim);letter-spacing:.06em;pointer-events:none;text-shadow:0 1px 2px #000;}
+  #fs{position:fixed;top:8px;right:10px;z-index:10;background:rgba(13,17,25,.72);color:var(--bone);
+    border:1px solid #2a2f3c;border-radius:4px;font:14px/1 ui-monospace,Menlo,monospace;padding:6px 9px;
+    cursor:pointer;opacity:.5;transition:opacity .2s}
+  #fs:hover{opacity:1}
+  #fs:focus-visible{outline:2px solid var(--amber);opacity:1}
   a{color:var(--amber)}
   @media (prefers-reduced-motion: reduce){*{animation:none!important}}
 </style>
@@ -22,8 +27,9 @@
 <div id="wrap">
   <div id="stage">
     <canvas id="c" width="480" height="270"></canvas>
-    <div id="hint">arrow keys / WASD drive &nbsp;·&nbsp; click the screen once for sound</div>
+    <div id="hint">click to play · fullscreen · sound</div>
   </div>
+  <button id="fs" title="Fullscreen (F)" aria-label="Toggle fullscreen">⛶</button>
 </div>
 
 <script>
@@ -54,10 +60,32 @@ addEventListener('keydown',e=>{
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
   if(!keys[e.code]) pressed[e.code]=true;
   keys[e.code]=true; audioKick();
+  if(e.code==='KeyF'){ toggleFS(); }
+  if((e.code==='Enter'||e.code==='Space') && S && S.scene==='title'){ goFS(); }
 },{passive:false});
 addEventListener('keyup',e=>{ keys[e.code]=false; });
-addEventListener('click',audioKick);
 addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
+
+/* ---------- fullscreen (one-gesture start) ---------- */
+function fsTarget(){ return document.getElementById('wrap'); }
+function goFS(){
+  try{ const el=fsTarget();
+    if(!document.fullscreenElement){ (el.requestFullscreen||el.webkitRequestFullscreen).call(el); }
+  }catch(e){}
+}
+function toggleFS(){
+  try{
+    if(document.fullscreenElement){ (document.exitFullscreen||document.webkitExitFullscreen).call(document); }
+    else { const el=fsTarget(); (el.requestFullscreen||el.webkitRequestFullscreen).call(el); }
+  }catch(e){}
+}
+// one click on the title = start + fullscreen + sound
+addEventListener('click',()=>{
+  audioKick();
+  if(S && S.scene==='title'){ S.scene='play'; goFS(); }
+});
+const fsBtn=document.getElementById('fs');
+if(fsBtn) fsBtn.addEventListener('click',e=>{ e.stopPropagation(); audioKick(); toggleFS(); });
 
 /* ---------- audio (synth, optional) ---------- */
 let AC=null, engineOsc=null, engineGain=null, rumbleGain=null, ready=false;
@@ -697,7 +725,7 @@ function drawTitle(){
   ];
   lines.forEach((l,i)=>pixText(l, W/2, 122+i*13, i>=3&&i<=5?COL.bone:COL.boneDim,'center',7));
   const on=(Date.now()%900)<600;
-  if(on) pixText('[ ENTER ] begin the shift', W/2, H-24, COL.amber,'center',9);
+  if(on) pixText('CLICK  TO  PLAY  ( fullscreen + sound )', W/2, H-24, COL.amber,'center',9);
 }
 function drawNotes(){
   panelBox();
